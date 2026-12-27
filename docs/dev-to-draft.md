@@ -95,7 +95,7 @@ at a time roughly halved that. I would not have found it by looking at averages.
 
 ## Try it
 
-It is a library, not a service: [LINK]. `./run.sh demo` gives you a payment app and a customer whose server you can
+It is a library called hookvow, not a service: https://github.com/tanmay0922/hookvow. `./run.sh demo` gives you a payment app and a customer whose server you can
 switch off.
 
 If your app is not Java, or you send huge volumes, look at Svix or Hookdeck Outpost instead. And if you find a way to make

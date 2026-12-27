@@ -7,26 +7,12 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Postgres and test libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql openjdk-21-jdk libpostgresql-jdbc-java libhikaricp-java junit5
-      - name: Core, admin page and crash tests
-        run: JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 PATH=/usr/lib/jvm/java-21-openjdk-amd64/bin:$PATH ./run.sh
-  starter:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ["5432:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -34,7 +20,13 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: maven
-      - name: Build everything and run the Spring Boot tests
-        env:
-          TEST_DB_URL: jdbc:postgresql://localhost:5432/postgres?user=postgres
-        run: mvn -B verify -Dtest='AdminPagesTest,WebhookStarterTest,UnitTest,PinnedHttpTest,DeliveryTest' -Dsurefire.failIfNoSpecifiedTests=false
+      - name: Install Postgres on Mac
+        if: runner.os == 'macOS'
+        run: brew list postgresql@16 >/dev/null 2>&1 || brew install postgresql@16
+      - name: All tests, including the crash tests
+        run: ./run.sh
+      - name: The demo starts
+        run: |
+          ./run.sh demo > demo.log 2>&1 &
+          for i in $(seq 90); do curl -fs http://localhost:8080/status && exit 0; sleep 1; done
+          cat demo.log; exit 1

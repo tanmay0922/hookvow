@@ -1,4 +1,4 @@
-# Webhooks for Java apps (name to be decided)
+# hookvow
 
 Send reliable webhooks from the app you already have, using the Postgres database you already have.
 
@@ -14,13 +14,13 @@ payment that rolls back never sends one. There is no separate service, Kafka or 
 ```
 
 Open http://localhost:8080, take some payments, switch the customer's server off, and watch what happens.
-Needs a JDK 21 and Postgres; the header of `run.sh` lists the Ubuntu packages.
+Works on Mac and Linux. The top of `run.sh` says what to install first.
 
 ## Spring Boot
 
 ```yaml
-webhooks:
-  encryption-key: ${WEBHOOKS_KEY}   # openssl rand -base64 32
+hookvow:
+  encryption-key: ${HOOKVOW_KEY}   # openssl rand -base64 32
 ```
 
 ```java
@@ -38,7 +38,7 @@ Endpoint endpoint = webhooks.registerEndpoint("merchant-7", URI.create("https://
 // show endpoint.secret() to the customer once
 ```
 
-The admin page stays off until you say who may open it. It then lives at `/webhooks-admin/`:
+The admin page stays off until you say who may open it. It then lives at `/hookvow-admin/`:
 
 ```java
 @Bean

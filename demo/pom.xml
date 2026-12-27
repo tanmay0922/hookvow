@@ -3,19 +3,19 @@
   <modelVersion>4.0.0</modelVersion>
   <parent>
     <groupId>io.github.tanmay0922</groupId>
-    <artifactId>webhooks-parent</artifactId>
+    <artifactId>hookvow-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
   </parent>
-  <artifactId>webhooks-demo</artifactId>
+  <artifactId>hookvow-demo</artifactId>
   <dependencies>
     <dependency>
       <groupId>io.github.tanmay0922</groupId>
-      <artifactId>webhooks-core</artifactId>
+      <artifactId>hookvow-core</artifactId>
       <version>${project.version}</version>
     </dependency>
     <dependency>
       <groupId>io.github.tanmay0922</groupId>
-      <artifactId>webhooks-admin</artifactId>
+      <artifactId>hookvow-admin</artifactId>
       <version>${project.version}</version>
     </dependency>
     <dependency>
