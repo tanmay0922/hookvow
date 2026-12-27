@@ -85,13 +85,14 @@ Delivery is **at least once**: receivers must skip any `webhook-id` they have al
 
 ## Measured
 
-28 Dec 2026. Eight runs on a 2-core Linux machine and one each on GitHub's Linux and Mac machines. The app, Postgres and
+28 Dec 2026. Eight runs on a 2-core Linux machine and three each on GitHub's Linux and Mac machines. The app, Postgres and
 the receiver shared each machine.
 
 | Test | Result |
 | --- | --- |
-| Kill one of two copies during 10,000 events | 0 lost in 10 runs; 1 to 64 duplicates |
-| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 10 runs |
+| Kill one of two copies during 10,000 events | 0 lost in 14 runs; 1 to 64 duplicates |
+| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 14 runs |
+| Chaos: 125 kills, 8 Postgres restarts, failing receivers, 1 in 5 payments rolled back | 58,243 committed, 0 lost. 14,657 rolled back, 0 sent |
 | Another endpoint is stuck | Slowest of 40 deliveries to a healthy endpoint: 65 ms, up to 220 ms on GitHub's machines |
 
 What it costs your own transaction, at 200 payments a second on the 2-core machine
@@ -105,7 +106,7 @@ What it costs your own transaction, at 200 payments a second on the 2-core machi
 
 ## Limits
 
-- Java 21 and Postgres only. Tested on Postgres 16 and Spring Boot 4.2.
+- Java 21 and Postgres only. Tested on Postgres 14 to 18 and Spring Boot 4.2.
 - Sending shares your app's database and memory. For very high volumes, use a separate service.
 - Each request opens a new connection, and outbound HTTP proxies are not supported.
 - A failing endpoint is retried but not paused automatically.

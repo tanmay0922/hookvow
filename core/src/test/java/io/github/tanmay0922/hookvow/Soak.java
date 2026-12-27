@@ -96,8 +96,8 @@ final class Soak {
                     // Bad luck can use up all nine tries. That is what resending is for.
                     admin.endpoints().forEach(e -> resent.addAndGet(admin.replayDead(e.id())));
                     return Db.count(ds, "webhook_delivery WHERE state <> 'delivered'") == 0;
-                } catch (SQLException e) {
-                    throw new AssertionError(e);
+                } catch (SQLException | WebhookException justRestarted) {
+                    return false;   // a pooled connection from before the restart; the next check gets a new one
                 }
             });
             Set<String> lost = new HashSet<>(committed);
