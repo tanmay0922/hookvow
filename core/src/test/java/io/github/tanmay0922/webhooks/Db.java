@@ -8,7 +8,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.function.BooleanSupplier;
 
-/** Test access to the real Postgres that run-tests.sh starts. */
+/** Test access to the real Postgres that run.sh starts. */
 final class Db {
     static final String URL = System.getenv("TEST_DB_URL");
     static final SecretCipher CIPHER = new SecretCipher("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
@@ -17,7 +17,7 @@ final class Db {
 
     static HikariDataSource open(int size) {
         if (URL == null) {
-            throw new IllegalStateException("TEST_DB_URL is not set. Use ./run-tests.sh");
+            throw new IllegalStateException("TEST_DB_URL is not set. Use ./run.sh");
         }
         HikariConfig c = new HikariConfig();
         c.setJdbcUrl(URL);

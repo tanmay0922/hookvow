@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhooks</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <h1>Webhooks</h1>
+  <p id="summary" aria-live="polite">Loading…</p>
+</header>
+<main>
+  <section aria-labelledby="endpoints-title">
+    <h2 id="endpoints-title">Endpoints</h2>
+    <ul id="endpoints"></ul>
+  </section>
+  <section aria-labelledby="deliveries-title">
+    <div class="bar">
+      <h2 id="deliveries-title">Deliveries</h2>
+      <div id="filters" role="group" aria-label="Show deliveries">
+        <button data-state="" aria-pressed="true">All</button>
+        <button data-state="dead" aria-pressed="false">Dead</button>
+        <button data-state="pending" aria-pressed="false">Waiting</button>
+        <button data-state="delivered" aria-pressed="false">Delivered</button>
+      </div>
+    </div>
+    <p id="scope" hidden></p>
+    <ul id="deliveries"></ul>
+    <button id="more" hidden>Show older</button>
+  </section>
+</main>
+<dialog id="detail" aria-labelledby="detail-title"></dialog>
+<div id="toast" role="status"></div>
+<script src="page.js"></script>
+</body>
+</html>

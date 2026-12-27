@@ -66,6 +66,9 @@ public final class Dispatcher implements AutoCloseable {
     private final Options options;
     private final Semaphore free;
     private final Semaphore wake = new Semaphore(0);
+    // Results often arrive in bursts. Without a cap, saving them could take every connection in the app's pool
+    // and make the app's own transactions wait.
+    private final Semaphore saving = new Semaphore(2);
     private final ExecutorService sends = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean running = true;
     private Thread loop;
@@ -205,6 +208,7 @@ public final class Dispatcher implements AutoCloseable {
         long giveUp = System.nanoTime() + options.lease().minus(options.timeout()).toNanos();
         long pause = 100;
         while (true) {
+            saving.acquire();
             try {
                 if (!store.finish(claim, result, state, wait)) {
                     LOG.log(Level.INFO, "Webhook delivery {0} was taken over by another copy; result ignored",
@@ -215,9 +219,11 @@ public final class Dispatcher implements AutoCloseable {
                 if (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(pause) > giveUp) {
                     throw e;
                 }
-                Thread.sleep(pause);
-                pause = Math.min(pause * 2, 2_000);
+            } finally {
+                saving.release();
             }
+            Thread.sleep(pause);
+            pause = Math.min(pause * 2, 2_000);
         }
     }
 

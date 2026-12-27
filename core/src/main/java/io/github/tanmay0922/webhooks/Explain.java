@@ -21,7 +21,7 @@ final class Explain {
             case 410 -> "The receiver says this URL is gone for good, so the endpoint was disabled";
             case 413 -> "The event is larger than the receiver allows";
             case 429 -> "It asked us to slow down";
-            case 502, 503 -> "The receiver's app is down or restarting";
+            case 502, 503 -> "The receiver's app is probably down or restarting";
             default -> code >= 500 ? "The receiver's own code failed while handling the event"
                     : code >= 400 ? "The receiver rejected the event"
                     : "It redirected. Redirects are not followed; register the final URL instead";

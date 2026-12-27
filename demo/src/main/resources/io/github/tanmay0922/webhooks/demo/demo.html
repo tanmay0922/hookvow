@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Webhook demo</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; --ground: light-dark(#f4f5f2,#161917); --sheet: light-dark(#fff,#1e2220); --ink: light-dark(#1b211d,#e6eae5);
+  --quiet: light-dark(#5a645d,#9ba69e); --line: light-dark(#dbdfd8,#323833); --action: light-dark(#14523a,#7fd1ab); --bad: light-dark(#b3261e,#ff8a80); --wait: light-dark(#8a5a00,#e0b04c); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 40px 20px; }
+h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.01em; margin: 0 0 6px; text-wrap: balance; }
+.lead { margin: 0 0 28px; color: var(--quiet); max-width: 60ch; }
+.sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+section { background: var(--sheet); border: 1px solid var(--line); border-radius: 12px; padding: 20px; min-width: 0; }
+h2 { font-size: 15px; margin: 0; color: var(--quiet); font-weight: 600; }
+.big { font-size: 52px; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; margin: 6px 0 0; }
+.note { color: var(--quiet); margin: 0 0 16px; font-size: 14.5px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+button { font: inherit; color: var(--action); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 8px 13px; cursor: pointer; }
+button:hover { border-color: var(--action); }
+button.main { background: var(--action); color: var(--ground); border-color: var(--action); }
+button[aria-pressed=true] { border-color: currentColor; font-weight: 600; box-shadow: inset 0 0 0 1px currentColor; }
+button[data-mood=down][aria-pressed=true] { color: var(--bad); } button[data-mood=slow][aria-pressed=true] { color: var(--wait); }
+:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+#between { margin: 16px 0; padding: 14px 20px; border: 1px solid var(--line); border-radius: 12px; }
+a { color: var(--action); }
+@media (max-width: 620px) { .sides { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Break the customer’s server. Lose nothing.</h1>
+  <p class="lead">Take payments on the left. Turn the customer’s server off on the right, take some more, then turn it back on.</p>
+  <div class="sides">
+    <section>
+      <h2>Your payment app</h2>
+      <p class="big" id="payments">0</p>
+      <p class="note">payments saved</p>
+      <div class="row">
+        <button class="main" data-pay="1">Take a payment</button>
+        <button data-pay="100">Take 100</button>
+        <button data-pay="fail">Take one that fails</button>
+      </div>
+    </section>
+    <section>
+      <h2>Customer: Bluebird Books</h2>
+      <p class="big" id="received">0</p>
+      <p class="note">payments they know about<span id="repeats"></span></p>
+      <div class="row" role="group" aria-label="Customer's server">
+        <button data-mood="working">Working</button>
+        <button data-mood="down">Down</button>
+        <button data-mood="slow">Too slow</button>
+      </div>
+    </section>
+  </div>
+  <p id="between" role="status">Take a payment to start.</p>
+  <p><a href="webhooks/">Open the admin page</a> to see every attempt and why it failed.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function show(s) {
+  $('payments').textContent = s.payments;
+  $('received').textContent = s.received;
+  $('repeats').textContent = s.repeats ? ` (${s.repeats} repeats skipped)` : '';
+  for (const b of document.querySelectorAll('[data-mood]')) b.setAttribute('aria-pressed', b.dataset.mood === s.mood);
+  $('between').textContent = s.dead ? `${s.dead} ran out of retries. Resend them from the admin page.`
+    : s.waiting ? `${s.waiting} on the way. Retrying every few seconds.`
+    : s.payments ? 'Both sides agree.' : 'Take a payment to start.';
+}
+const call = async (path, method) => { try { show(await (await fetch(path, { method, headers: { 'X-Demo': '1' } })).json()); } catch { $('between').textContent = 'The demo has stopped.'; } };
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b?.dataset.pay) call('pay?' + b.dataset.pay, 'POST');
+  if (b?.dataset.mood) call('customer?' + b.dataset.mood, 'POST');
+});
+call('status');
+setInterval(() => call('status'), 700);
+</script>
+</body>
+</html>

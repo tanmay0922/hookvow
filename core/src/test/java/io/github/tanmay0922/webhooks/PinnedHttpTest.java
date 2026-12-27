@@ -78,7 +78,7 @@ class PinnedHttpTest {
         assertEquals(503, r.statusCode());
         assertEquals("abcde", r.response());
         assertEquals(Duration.ofSeconds(9), r.retryAfter());
-        assertEquals("The receiver replied 503. The receiver's app is down or restarting", r.detail());
+        assertEquals("The receiver replied 503. The receiver's app is probably down or restarting", r.detail());
     }
 
     @Test

@@ -2,7 +2,10 @@
 # Runs the core tests with only a JDK, Postgres and jars from Debian/Ubuntu packages:
 #   apt-get install postgresql openjdk-21-jdk libpostgresql-jdbc-java libhikaricp-java junit5
 set -euo pipefail
-# One class only: ./run-tests.sh -c=io.github.tanmay0922.webhooks.CrashTest
+# Core, admin page and demo. The Spring Boot starter needs Maven: mvn verify
+# Other uses: ./run.sh demo    open the demo at http://localhost:8080
+#             ./run.sh cost    measure what publishing costs the app
+# One class only: ./run.sh -c=io.github.tanmay0922.webhooks.CrashTest
 cd "$(dirname "$0")"
 J=/usr/share/java
 PG=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
@@ -19,8 +22,12 @@ as_pg "$PG/pg_ctl" -D "$DATA/db" -o "$OPTS" -l "$DATA/log" -w start >/dev/null
 export TEST_DB_URL="jdbc:postgresql://127.0.0.1:$PORT/postgres?user=postgres"
 export TEST_DB_RESTART="$( [ "$(id -u)" = 0 ] && echo 'runuser -u postgres --' ) $PG/pg_ctl -D $DATA/db -m immediate -l $DATA/log -w restart"
 mkdir -p build/main build/test
-javac --release 21 -d build/main $(find core/src/main/java -name '*.java')
-cp -r core/src/main/resources/. build/main/
-javac --release 21 -cp "build/main:$LIBS" -d build/test $(find core/src/test/java -name '*.java')
+javac --release 21 -cp "$LIBS" -d build/main $(find core/src/main/java admin/src/main/java demo/src/main/java -name '*.java')
+cp -r core/src/main/resources/. admin/src/main/resources/. demo/src/main/resources/. build/main/
+javac --release 21 -cp "build/main:$LIBS" -d build/test $(find core/src/test/java admin/src/test/java -name '*.java')
+case "${1:-}" in
+  demo) DEMO_DB_URL=$TEST_DB_URL java -cp "build/main:$LIBS" io.github.tanmay0922.webhooks.demo.Demo; exit ;;
+  cost) java -cp "build/main:build/test:$LIBS" io.github.tanmay0922.webhooks.HostCost; exit ;;
+esac
 java -Dstdout.encoding=UTF-8 -cp "build/main:build/test:$LIBS" org.junit.platform.console.ConsoleLauncher \
   execute "${@:---scan-classpath=build/test}" --disable-banner --details=tree --disable-ansi-colors
