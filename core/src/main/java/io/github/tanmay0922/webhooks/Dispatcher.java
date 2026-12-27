@@ -3,6 +3,7 @@ package io.github.tanmay0922.webhooks;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,9 +22,11 @@ public final class Dispatcher implements AutoCloseable {
      * @param lease        how long a claim lasts; must be longer than the timeout
      * @param pollInterval how often to look for work when idle
      * @param drain        how long {@link #close()} waits for requests in progress
+     * @param retention    how long finished deliveries and their events are kept. A dedup key is also
+     *                     forgotten after this time
      */
     public record Options(int maxInFlight, Duration timeout, Duration lease, Duration pollInterval, Duration drain,
-                          RetryPolicy retries) {
+                          Duration retention, RetryPolicy retries) {
         public Options {
             if (lease.compareTo(timeout.plusSeconds(5)) < 0) {
                 throw new IllegalArgumentException("lease must be at least 5 seconds longer than timeout, "
@@ -33,7 +36,26 @@ public final class Dispatcher implements AutoCloseable {
 
         public static Options defaults() {
             return new Options(64, Duration.ofSeconds(15), Duration.ofSeconds(60), Duration.ofMillis(500),
-                    Duration.ofSeconds(20), RetryPolicy.standard());
+                    Duration.ofSeconds(20), Duration.ofDays(30), RetryPolicy.standard());
+        }
+
+        public Options withMaxInFlight(int value) {
+            return new Options(value, timeout, lease, pollInterval, drain, retention, retries);
+        }
+
+        /** Also stretches the lease when it would otherwise be too short. */
+        public Options withTimeout(Duration value) {
+            Duration shortest = value.plusSeconds(5);
+            return new Options(maxInFlight, value, lease.compareTo(shortest) < 0 ? shortest : lease, pollInterval,
+                    drain, retention, retries);
+        }
+
+        public Options withRetention(Duration value) {
+            return new Options(maxInFlight, timeout, lease, pollInterval, drain, value, retries);
+        }
+
+        public Options withRetries(RetryPolicy value) {
+            return new Options(maxInFlight, timeout, lease, pollInterval, drain, retention, value);
         }
     }
 
@@ -47,6 +69,7 @@ public final class Dispatcher implements AutoCloseable {
     private final ExecutorService sends = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean running = true;
     private Thread loop;
+    private Thread upkeep;
 
     public Dispatcher(DataSource dataSource, SecretCipher cipher, UrlPolicy urls, Options options) {
         this.store = new Store(dataSource);
@@ -61,6 +84,7 @@ public final class Dispatcher implements AutoCloseable {
             throw new IllegalStateException("Already started");
         }
         loop = Thread.ofPlatform().name("webhook-dispatcher").daemon().start(this::run);
+        upkeep = Thread.ofPlatform().name("webhook-upkeep").daemon().start(this::maintain);
     }
 
     /** Optional hint that new work was committed. Saves waiting for the next poll. */
@@ -89,6 +113,22 @@ public final class Dispatcher implements AutoCloseable {
                 }
                 errorPause = Math.min(errorPause * 2, 10_000);
             }
+        }
+    }
+
+    private void maintain() {
+        try {
+            Thread.sleep(Duration.ofMinutes(1));
+            while (running) {
+                try {
+                    store.maintain(options.retention());
+                } catch (RuntimeException e) {
+                    LOG.log(Level.WARNING, "Webhook clean-up failed, trying again later", e);
+                }
+                Thread.sleep(Duration.ofMinutes(10));
+            }
+        } catch (InterruptedException e) {
+            // Closing.
         }
     }
 
@@ -128,7 +168,7 @@ public final class Dispatcher implements AutoCloseable {
     private void process(Store.Claim claim) throws InterruptedException {
         int max = options.retries().maxAttempts();
         Result result;
-        if (claim.attempt() > max) {
+        if (claim.roundAttempt() > max) {
             // Only reached when the last allowed attempt never reported back, for example after a crash.
             result = Result.failed("The last attempt never reported a result", Duration.ZERO);
         } else {
@@ -138,18 +178,23 @@ public final class Dispatcher implements AutoCloseable {
         Duration wait = Duration.ZERO;
         if (result.outcome() == Result.Outcome.DELIVERED) {
             state = "delivered";
-        } else if (result.outcome() == Result.Outcome.GONE || claim.attempt() >= max) {
+        } else if (result.outcome() == Result.Outcome.GONE || claim.roundAttempt() >= max) {
             state = "dead";
         } else {
             state = "pending";
-            wait = options.retries().waitAfter(claim.attempt(), result.retryAfter());
+            wait = options.retries().waitAfter(claim.roundAttempt(), result.retryAfter());
         }
         record(claim, result, state, wait);
     }
 
     private Result attempt(Store.Claim claim) throws InterruptedException {
         try {
-            return sender.send(claim, cipher.decrypt(claim.secret(), claim.endpointId()));
+            List<String> secrets = new ArrayList<>();
+            secrets.add(cipher.decrypt(claim.secret(), claim.endpointId()));
+            if (claim.previousSecret() != null) {
+                secrets.add(cipher.decrypt(claim.previousSecret(), claim.endpointId()));
+            }
+            return sender.send(claim, secrets);
         } catch (RuntimeException e) {
             return Result.failed("Could not prepare the request: " + e.getMessage(), Duration.ZERO);
         }
@@ -183,12 +228,14 @@ public final class Dispatcher implements AutoCloseable {
         wake.release();
         try {
             if (loop != null) {
+                upkeep.interrupt();
                 loop.join(options.drain());
             }
             sends.shutdown();
             if (!sends.awaitTermination(options.drain().toMillis(), TimeUnit.MILLISECONDS)) {
                 sends.shutdownNow();
             }
+            sender.close();
         } catch (InterruptedException e) {
             sends.shutdownNow();
             Thread.currentThread().interrupt();

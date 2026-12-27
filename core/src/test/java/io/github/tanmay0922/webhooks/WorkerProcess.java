@@ -6,7 +6,7 @@ import java.util.List;
 /** A copy of the app in its own process, so a test can kill it for real. */
 final class WorkerProcess {
     static final Dispatcher.Options OPTIONS = new Dispatcher.Options(64, Duration.ofSeconds(2), Duration.ofSeconds(8),
-            Duration.ofMillis(100), Duration.ofSeconds(5),
+            Duration.ofMillis(100), Duration.ofSeconds(5), Duration.ofDays(1),
             new RetryPolicy(java.util.Collections.nCopies(8, Duration.ofMillis(500)), Duration.ofSeconds(5)));
 
     private WorkerProcess() {}

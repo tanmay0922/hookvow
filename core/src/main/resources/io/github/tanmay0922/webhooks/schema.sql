@@ -9,7 +9,13 @@ CREATE TABLE IF NOT EXISTS webhook_endpoint (
     url             text        NOT NULL,
     event_types     text[]      NOT NULL DEFAULT '{}',   -- empty = every type
     secret          bytea       NOT NULL,                -- encrypted, see SecretCipher
-    status          text        NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    -- During a secret changeover both secrets sign, until this one runs out.
+    previous_secret       bytea,
+    previous_secret_until timestamptz,
+    -- active: sending.  paused: by a person, events still queue.
+    -- disabled: the receiver replied 410, no new events.  deleted: kept only for its history.
+    status          text        NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'paused', 'disabled', 'deleted')),
     max_in_flight   int         NOT NULL DEFAULT 4 CHECK (max_in_flight > 0),
     last_claimed_at timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now()
@@ -32,7 +38,8 @@ CREATE TABLE IF NOT EXISTS webhook_delivery (
     endpoint_id uuid        NOT NULL REFERENCES webhook_endpoint (id),
     state       text        NOT NULL DEFAULT 'pending'
                             CHECK (state IN ('pending', 'sending', 'delivered', 'dead')),
-    attempts    int         NOT NULL DEFAULT 0,
+    attempts    int         NOT NULL DEFAULT 0,          -- all attempts ever made
+    round_start int         NOT NULL DEFAULT 0,          -- attempts made before the last replay
     due_at      timestamptz NOT NULL DEFAULT now(),
     claim_token uuid,
     last_error  text,
@@ -41,6 +48,10 @@ CREATE TABLE IF NOT EXISTS webhook_delivery (
 );
 CREATE INDEX IF NOT EXISTS webhook_delivery_open ON webhook_delivery (endpoint_id, due_at, id)
     WHERE state IN ('pending', 'sending');
+CREATE INDEX IF NOT EXISTS webhook_delivery_finished ON webhook_delivery (finished_at)
+    WHERE state IN ('delivered', 'dead');
+CREATE INDEX IF NOT EXISTS webhook_delivery_by_endpoint ON webhook_delivery (endpoint_id, state, id DESC);
+CREATE INDEX IF NOT EXISTS webhook_event_created ON webhook_event (created_at);
 
 -- Written when the attempt starts. outcome stays NULL if the copy died before recording a result.
 CREATE TABLE IF NOT EXISTS webhook_attempt (

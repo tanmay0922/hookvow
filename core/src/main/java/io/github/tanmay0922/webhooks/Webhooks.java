@@ -28,15 +28,7 @@ public final class Webhooks {
 
     /** @param eventTypes the types to receive; empty means all of them */
     public Endpoint registerEndpoint(String owner, URI url, Set<String> eventTypes) {
-        urls.checkFormat(url);
-        try {
-            String blocked = urls.blockedReason(url);
-            if (blocked != null) {
-                throw new IllegalArgumentException(blocked);
-            }
-        } catch (java.net.UnknownHostException e) {
-            throw new IllegalArgumentException("The host " + url.getHost() + " could not be found", e);
-        }
+        checkUrl(urls, url);
         eventTypes.forEach(Webhooks::checkType);
         Endpoint endpoint = new Endpoint(UUID.randomUUID(), owner, url, Signer.newSecret());
         store.insertEndpoint(endpoint, eventTypes, cipher.encrypt(endpoint.secret(), endpoint.id()));
@@ -61,6 +53,17 @@ public final class Webhooks {
             return store.insertEvent(tx, owner, type, json, dedupKey);
         } catch (SQLException e) {
             throw new WebhookException("Could not save the webhook event", e);
+        }
+    }
+
+    static void checkUrl(UrlPolicy urls, URI url) {
+        urls.checkFormat(url);
+        try {
+            urls.resolve(url);
+        } catch (UrlPolicy.BlockedException e) {
+            throw new IllegalArgumentException(e.getMessage());
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("The host " + url.getHost() + " could not be found", e);
         }
     }
 

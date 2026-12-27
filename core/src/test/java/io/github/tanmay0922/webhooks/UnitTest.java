@@ -33,11 +33,11 @@ class UnitTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"https://169.254.169.254/latest", "https://[::1]/", "https://2130706433/", "https://localhost/"})
-    void internalUrlsAreBlocked(String url) throws Exception {
+    void internalUrlsAreBlocked(String url) {
         URI uri = URI.create(url);
         // 2130706433 is 127.0.0.1 written as one number. Either rejection is fine; reaching it is not.
         if (uri.getHost() != null) {
-            assertNotNull(UrlPolicy.publicHttpsOnly().blockedReason(uri));
+            assertThrows(UrlPolicy.BlockedException.class, () -> UrlPolicy.publicHttpsOnly().resolve(uri));
         } else {
             assertThrows(IllegalArgumentException.class, () -> UrlPolicy.publicHttpsOnly().checkFormat(uri));
         }
@@ -68,6 +68,6 @@ class UnitTest {
     @Test
     void aLeaseShorterThanTheTimeoutIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> new Dispatcher.Options(1, Duration.ofSeconds(15),
-                Duration.ofSeconds(15), Duration.ofSeconds(1), Duration.ofSeconds(1), RetryPolicy.standard()));
+                Duration.ofSeconds(15), Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofDays(1), RetryPolicy.standard()));
     }
 }

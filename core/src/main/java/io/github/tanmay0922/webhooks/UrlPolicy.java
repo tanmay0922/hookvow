@@ -9,23 +9,29 @@ import java.net.UnknownHostException;
  * Decides which customer URLs may be called. Without this, a customer could register an internal
  * address and make your server read your own network.
  *
- * <p>Known gap: the address is checked just before connecting, not on the connection itself. A name
- * that changes its address in between can still slip through. Closing it needs a different HTTP client.
+ * <p>The name is looked up once per attempt. The addresses that passed the check are the ones that get
+ * connected to, so a name that changes its address in between gains nothing.
  */
 public final class UrlPolicy {
-    private final boolean allowInternal;
+    interface Lookup {
+        InetAddress[] find(String host) throws UnknownHostException;
+    }
 
-    private UrlPolicy(boolean allowInternal) {
+    private final boolean allowInternal;
+    private final Lookup lookup;
+
+    UrlPolicy(boolean allowInternal, Lookup lookup) {
         this.allowInternal = allowInternal;
+        this.lookup = lookup;
     }
 
     public static UrlPolicy publicHttpsOnly() {
-        return new UrlPolicy(false);
+        return new UrlPolicy(false, InetAddress::getAllByName);
     }
 
     /** For local development and tests only. Allows http and internal addresses. */
     public static UrlPolicy unsafeAllowAll() {
-        return new UrlPolicy(true);
+        return new UrlPolicy(true, InetAddress::getAllByName);
     }
 
     /** Checks the parts that do not need DNS. */
@@ -43,21 +49,33 @@ public final class UrlPolicy {
         }
     }
 
-    /** @return the reason the address is blocked, or null when it is allowed */
-    String blockedReason(URI url) throws UnknownHostException {
-        if (allowInternal) {
-            return null;
-        }
+    /**
+     * Looks up the host and returns the only addresses that may be connected to.
+     *
+     * @throws BlockedException if any address is internal
+     */
+    InetAddress[] resolve(URI url) throws UnknownHostException, BlockedException {
         String host = url.getHost();
         if (host.startsWith("[")) {
             host = host.substring(1, host.length() - 1);
         }
-        for (InetAddress address : InetAddress.getAllByName(host)) {
-            if (isInternal(address)) {
-                return "The URL points to an internal address (" + address.getHostAddress() + ")";
+        InetAddress[] addresses = lookup.find(host);
+        if (!allowInternal) {
+            for (InetAddress address : addresses) {
+                if (isInternal(address)) {
+                    throw new BlockedException("The URL points to an internal address (" + address.getHostAddress() + ")");
+                }
             }
         }
-        return null;
+        return addresses;
+    }
+
+    static final class BlockedException extends Exception {
+        private static final long serialVersionUID = 1;
+
+        BlockedException(String message) {
+            super(message);
+        }
     }
 
     static boolean isInternal(InetAddress a) {

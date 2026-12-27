@@ -47,7 +47,7 @@ class DeliveryTest {
 
     private Dispatcher dispatcher(Duration... waits) {
         Dispatcher d = new Dispatcher(ds, Db.CIPHER, UrlPolicy.unsafeAllowAll(), new Dispatcher.Options(32,
-                Duration.ofSeconds(1), Duration.ofSeconds(6), Duration.ofMillis(50), Duration.ofSeconds(3),
+                Duration.ofSeconds(1), Duration.ofSeconds(6), Duration.ofMillis(50), Duration.ofSeconds(3), Duration.ofDays(1),
                 new RetryPolicy(List.of(waits), Duration.ofSeconds(3))));
         open.add(d);
         d.start();
@@ -150,7 +150,7 @@ class DeliveryTest {
         dispatcher(Duration.ofMillis(50), Duration.ofMillis(50));
         Db.await("dead", LIMIT, () -> inState("dead") == 1);
         assertEquals(3, r.total.get());
-        assertEquals("The receiver replied 500", Db.one(ds, "SELECT last_error FROM webhook_delivery"));
+        assertEquals("The receiver replied 500. The receiver's own code failed while handling the event", Db.one(ds, "SELECT last_error FROM webhook_delivery"));
     }
 
     @Test
@@ -217,8 +217,10 @@ class DeliveryTest {
         publish("shop", "h.x", "{}", null);
         dispatcher();
         Db.await("both finished", LIMIT, () -> inState("dead") + inState("delivered") == 2);
-        assertEquals("No complete reply within 1 seconds", Db.one(ds, "SELECT detail FROM webhook_attempt WHERE outcome = 'failed'"));
-        assertEquals("2048", Db.one(ds, "SELECT length(response) FROM webhook_attempt WHERE outcome = 'delivered'"));
+        // Both said 200 before misbehaving, so both count as delivered and their replies are cut short.
+        assertEquals(2, inState("delivered"));
+        assertEquals("2048", Db.one(ds, "SELECT max(length(response)) FROM webhook_attempt"));
+        assertTrue(Integer.parseInt(Db.one(ds, "SELECT max(duration_ms) FROM webhook_attempt")) < 1_500);
     }
 
     @Test
@@ -227,12 +229,128 @@ class DeliveryTest {
         webhooks.registerEndpoint("shop", r.url("/"), Set.of());   // stands in for a name that changed later
         publish("shop", "a.b", "{}", null);
         Dispatcher strict = new Dispatcher(ds, Db.CIPHER, UrlPolicy.publicHttpsOnly(), new Dispatcher.Options(4,
-                Duration.ofSeconds(1), Duration.ofSeconds(6), Duration.ofMillis(50), Duration.ofSeconds(3),
+                Duration.ofSeconds(1), Duration.ofSeconds(6), Duration.ofMillis(50), Duration.ofSeconds(3), Duration.ofDays(1),
                 new RetryPolicy(List.of(), Duration.ZERO)));
         open.add(strict);
         strict.start();
         Db.await("dead", LIMIT, () -> inState("dead") == 1);
         assertEquals(0, r.total.get());
+    }
+
+    @Test
+    void aNameThatSwitchesToAnInternalAddressIsNeverFollowed() throws Exception {
+        Receiver internal = receiver(Receiver.status(200));
+        AtomicInteger lookups = new AtomicInteger();
+        // 203.0.113.1 is reserved for documentation, so nothing answers there. The second answer is internal.
+        UrlPolicy.Lookup flips = host -> new java.net.InetAddress[] {java.net.InetAddress.getByName(
+                lookups.incrementAndGet() == 1 ? "203.0.113.1" : "127.0.0.1")};
+        webhooks.registerEndpoint("shop", internal.url("/"), Set.of());
+        Db.exec(ds, "UPDATE webhook_endpoint SET url = replace(url, '127.0.0.1', 'flips.example')");
+        publish("shop", "a.b", "{}", null);
+        Dispatcher strict = new Dispatcher(ds, Db.CIPHER, new UrlPolicy(false, flips), new Dispatcher.Options(4,
+                Duration.ofSeconds(1), Duration.ofSeconds(6), Duration.ofMillis(50), Duration.ofSeconds(3),
+                Duration.ofDays(1), new RetryPolicy(List.of(Duration.ofMillis(50)), Duration.ZERO)));
+        open.add(strict);
+        strict.start();
+        Db.await("dead", LIMIT, () -> inState("dead") == 1);
+        assertEquals(2, lookups.get(), "one lookup per attempt, so nothing can change after the check");
+        assertEquals(0, internal.total.get());
+        assertEquals("The URL points to an internal address (127.0.0.1)",
+                Db.one(ds, "SELECT last_error FROM webhook_delivery"));
+    }
+
+    @Test
+    void duringASecretChangeoverBothSecretsSign() throws Exception {
+        Receiver r = receiver(Receiver.status(200));
+        Endpoint e = webhooks.registerEndpoint("shop", r.url("/"), Set.of());
+        WebhookAdmin admin = new WebhookAdmin(ds, Db.CIPHER, UrlPolicy.unsafeAllowAll());
+        String next = admin.changeSecret(e.id(), Duration.ofHours(1));
+        String id = publish("shop", "a.b", "{}", null);
+        dispatcher();
+        Db.await("first", LIMIT, () -> inState("delivered") == 1);
+        Receiver.Request q = r.requests.getFirst();
+        long t = Long.parseLong(q.timestamp());
+        assertEquals(Signer.sign(next, id, t, q.body()) + " " + Signer.sign(e.secret(), id, t, q.body()), q.signature());
+        String last = admin.changeSecret(e.id(), Duration.ZERO);
+        String id2 = publish("shop", "a.b", "{}", null);
+        Db.await("second", LIMIT, () -> inState("delivered") == 2);
+        q = r.requests.getLast();
+        assertEquals(Signer.sign(last, id2, Long.parseLong(q.timestamp()), q.body()), q.signature());
+    }
+
+    @Test
+    void replayGivesADeadDeliveryAFreshSetOfTries() throws Exception {
+        AtomicInteger n = new AtomicInteger();
+        Receiver r = receiver((x, q) -> x.sendResponseHeaders(n.incrementAndGet() <= 3 ? 500 : 200, -1));
+        Endpoint e = webhooks.registerEndpoint("shop", r.url("/"), Set.of());
+        WebhookAdmin admin = new WebhookAdmin(ds, Db.CIPHER, UrlPolicy.unsafeAllowAll());
+        publish("shop", "a.b", "{\"n\":1}", null);
+        dispatcher(Duration.ofMillis(30));
+        Db.await("dead", LIMIT, () -> inState("dead") == 1);
+        long id = admin.deliveries(null, "dead", null, 10).getFirst().id();
+        assertTrue(admin.replay(id));
+        Db.await("delivered", LIMIT, () -> inState("delivered") == 1);
+        var detail = admin.delivery(id).orElseThrow();
+        assertEquals(4, detail.history().size(), "2 tries, then 2 more after the replay");
+        assertEquals("{\"n\":1}", detail.payload());
+        assertEquals(1, r.countById.size());
+        assertTrue(admin.delivery(-1).isEmpty());
+        assertEquals(0, admin.replayDead(e.id()));
+        assertEquals(1, admin.endpoints().getFirst().deliveredLastDay());
+    }
+
+    @Test
+    void pausingQueuesAndDeletingStops() throws Exception {
+        Receiver r = receiver(Receiver.status(200));
+        Endpoint e = webhooks.registerEndpoint("shop", r.url("/"), Set.of());
+        WebhookAdmin admin = new WebhookAdmin(ds, Db.CIPHER, UrlPolicy.unsafeAllowAll());
+        dispatcher();
+        assertTrue(admin.pause(e.id()));
+        publish("shop", "a.b", "{}", null);
+        Thread.sleep(300);
+        assertEquals(0, r.total.get());
+        assertTrue(admin.resume(e.id()));
+        Db.await("sent after resume", LIMIT, () -> inState("delivered") == 1);
+        admin.pause(e.id());
+        publish("shop", "a.b", "{}", null);
+        assertTrue(admin.delete(e.id()));
+        assertFalse(admin.resume(e.id()));
+        assertEquals(1, inState("dead"));
+        publish("shop", "a.b", "{}", null);
+        assertEquals(2, Db.count(ds, "webhook_delivery"));
+        assertFalse(admin.replay(admin.deliveries(e.id(), "dead", null, 1).getFirst().id()));
+        assertThrows(IllegalArgumentException.class, () -> new WebhookAdmin(ds, Db.CIPHER,
+                UrlPolicy.publicHttpsOnly()).changeUrl(e.id(), URI.create("https://10.0.0.1/")));
+    }
+
+    @Test
+    void cleanUpRemovesOnlyOldFinishedHistory() throws Exception {
+        Receiver r = receiver(Receiver.status(200));
+        webhooks.registerEndpoint("shop", r.url("/"), Set.of("a.b"));
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            for (int i = 0; i < 2_504; i++) {
+                webhooks.publish(c, "shop", "a.b", "{}", null);
+            }
+            webhooks.publish(c, "shop", "nobody.listens", "{}", null);
+            c.commit();
+        }
+        Db.exec(ds, "UPDATE webhook_event SET created_at = now() - interval '40 days'");
+        Db.exec(ds, "UPDATE webhook_delivery SET state = 'delivered', finished_at = now() - interval '40 days'");
+        // Keep four: recently finished, still pending, still sending, and finished 10 days ago.
+        Db.exec(ds, "UPDATE webhook_delivery SET finished_at = now() WHERE id = 1");
+        Db.exec(ds, "UPDATE webhook_delivery SET state = 'pending', finished_at = NULL WHERE id = 2");
+        Db.exec(ds, "UPDATE webhook_delivery SET state = 'sending', finished_at = NULL, due_at = now() + interval '1 hour' WHERE id = 3");
+        Db.exec(ds, "UPDATE webhook_delivery SET finished_at = now() - interval '10 days' WHERE id = 4");
+        Store store = new Store(ds);
+        assertEquals(2_500, store.maintain(Duration.ofDays(30)));
+        assertEquals(4, Db.count(ds, "webhook_delivery"));
+        assertEquals(4, Db.count(ds, "webhook_event"));
+        // An event published in a transaction that commits after the endpoint was deleted must not wait forever.
+        Db.exec(ds, "UPDATE webhook_endpoint SET status = 'deleted'");
+        store.maintain(Duration.ofDays(30));
+        assertEquals("Endpoint deleted", Db.one(ds, "SELECT last_error FROM webhook_delivery WHERE id = 2"));
+        assertEquals(1, inState("sending"), "a request in progress is left to finish");
     }
 
     @Test

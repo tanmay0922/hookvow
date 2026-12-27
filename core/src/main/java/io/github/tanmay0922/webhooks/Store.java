@@ -22,8 +22,8 @@ import javax.sql.DataSource;
 /** Every SQL statement in the library. Due times always come from the database clock. */
 final class Store {
     /** One attempt that this copy of the app now owns until the claim expires. */
-    record Claim(long deliveryId, int attempt, UUID token, UUID endpointId, URI url, byte[] secret,
-                 String eventId, String type, Instant createdAt, String payload) {}
+    record Claim(long deliveryId, int attempt, int roundAttempt, UUID token, UUID endpointId, URI url,
+                 byte[] secret, byte[] previousSecret, String eventId, String type, Instant createdAt, String payload) {}
 
     // Step 1 locks endpoints and step 2 claims their deliveries. They must be two statements: step 2
     // needs a fresh snapshot taken after the lock, or it could count claims that are out of date and go
@@ -59,14 +59,16 @@ final class Store {
                 SET state = 'sending', attempts = d.attempts + 1, claim_token = ?,
                     due_at = now() + ? * interval '1 millisecond'
                 FROM picked WHERE d.id = picked.id
-                RETURNING d.id, d.attempts, d.endpoint_id, d.event_id
+                RETURNING d.id, d.attempts, d.attempts - d.round_start AS round_attempt, d.endpoint_id, d.event_id
             ), logged AS (
                 INSERT INTO webhook_attempt (delivery_id, number) SELECT id, attempts FROM claimed
             ), served AS (
                 UPDATE webhook_endpoint SET last_claimed_at = clock_timestamp()
                 WHERE id IN (SELECT endpoint_id FROM claimed)
             )
-            SELECT c.id, c.attempts, e.id, e.url, e.secret, v.id, v.type, v.created_at, v.payload::text
+            SELECT c.id, c.attempts, c.round_attempt, e.id AS endpoint_id, e.url, e.secret,
+                   CASE WHEN e.previous_secret_until > now() THEN e.previous_secret END AS previous_secret,
+                   v.id AS event_id, v.type, v.created_at, v.payload::text AS payload
             FROM claimed c
             JOIN webhook_endpoint e ON e.id = c.endpoint_id
             JOIN webhook_event v ON v.id = c.event_id""";
@@ -148,7 +150,7 @@ final class Store {
         try (PreparedStatement s = tx.prepareStatement("""
                 INSERT INTO webhook_delivery (event_id, endpoint_id)
                 SELECT ?, id FROM webhook_endpoint
-                WHERE owner = ? AND status = 'active' AND (event_types = '{}' OR ? = ANY (event_types))""")) {
+                WHERE owner = ? AND status IN ('active', 'paused') AND (event_types = '{}' OR ? = ANY (event_types))""")) {
             s.setString(1, id);
             s.setString(2, owner);
             s.setString(3, type);
@@ -195,9 +197,11 @@ final class Store {
                 s.setLong(4, lease.toMillis());
                 try (ResultSet r = s.executeQuery()) {
                     while (r.next()) {
-                        claims.add(new Claim(r.getLong(1), r.getInt(2), token, r.getObject(3, UUID.class),
-                                URI.create(r.getString(4)), r.getBytes(5), r.getString(6), r.getString(7),
-                                r.getObject(8, OffsetDateTime.class).toInstant(), r.getString(9)));
+                        claims.add(new Claim(r.getLong("id"), r.getInt("attempts"), r.getInt("round_attempt"), token,
+                                r.getObject("endpoint_id", UUID.class), URI.create(r.getString("url")),
+                                r.getBytes("secret"), r.getBytes("previous_secret"), r.getString("event_id"),
+                                r.getString("type"), r.getObject("created_at", OffsetDateTime.class).toInstant(),
+                                r.getString("payload")));
                     }
                 }
             }
@@ -229,7 +233,7 @@ final class Store {
                     UPDATE webhook_delivery
                     SET state = ?, due_at = now() + ? * interval '1 millisecond', claim_token = NULL, last_error = ?,
                         finished_at = CASE WHEN ? THEN now() END
-                    WHERE id = ? AND claim_token = ?""")) {
+                    WHERE id = ? AND claim_token = ? AND state = 'sending'""")) {
                 s.setString(1, newState);
                 s.setLong(2, wait.toMillis());
                 s.setString(3, result.detail());
@@ -242,12 +246,85 @@ final class Store {
             }
             if (result.outcome() == Result.Outcome.GONE) {
                 try (PreparedStatement s = c.prepareStatement(
-                        "UPDATE webhook_endpoint SET status = 'disabled' WHERE id = ?")) {
+                        "UPDATE webhook_endpoint SET status = 'disabled' WHERE id = ? AND status <> 'deleted'")) {
                     s.setObject(1, claim.endpointId());
                     s.executeUpdate();
                 }
             }
             return true;
         });
+    }
+
+    /**
+     * Closes deliveries whose endpoint was deleted and removes finished history older than {@code retention}.
+     * Safe to run in every copy at once.
+     *
+     * @return how many deliveries were removed
+     */
+    int maintain(Duration retention) {
+        update("""
+                UPDATE webhook_delivery d
+                SET state = 'dead', finished_at = now(), claim_token = NULL, last_error = 'Endpoint deleted'
+                FROM webhook_endpoint e
+                WHERE e.id = d.endpoint_id AND e.status = 'deleted'
+                  AND (d.state = 'pending' OR (d.state = 'sending' AND d.due_at <= now()))""");
+        // Small batches: one huge delete would hold locks and bloat the table.
+        int removed = inBatches("""
+                DELETE FROM webhook_delivery WHERE id IN (
+                    SELECT id FROM webhook_delivery
+                    WHERE state IN ('delivered', 'dead') AND finished_at < now() - ? * interval '1 millisecond'
+                    ORDER BY finished_at LIMIT 1000 FOR UPDATE SKIP LOCKED)""", retention);
+        inBatches("""
+                DELETE FROM webhook_event WHERE id IN (
+                    SELECT id FROM webhook_event v
+                    WHERE created_at < now() - ? * interval '1 millisecond'
+                      AND NOT EXISTS (SELECT 1 FROM webhook_delivery d WHERE d.event_id = v.id)
+                    LIMIT 1000 FOR UPDATE SKIP LOCKED)""", retention);
+        return removed;
+    }
+
+    private int inBatches(String sql, Duration retention) {
+        int total = 0;
+        int last;
+        do {
+            last = update(sql, retention.toMillis());
+            total += last;
+        } while (last == 1000);
+        return total;
+    }
+
+    /** Runs one statement in its own transaction and returns the number of rows changed. */
+    int update(String sql, Object... values) {
+        return inTransaction(c -> {
+            try (PreparedStatement s = c.prepareStatement(sql)) {
+                bind(s, values);
+                return s.executeUpdate();
+            }
+        });
+    }
+
+    interface Row<T> {
+        T read(ResultSet r) throws SQLException;
+    }
+
+    <T> List<T> query(String sql, Row<T> row, Object... values) {
+        return inTransaction(c -> {
+            try (PreparedStatement s = c.prepareStatement(sql)) {
+                bind(s, values);
+                try (ResultSet r = s.executeQuery()) {
+                    List<T> rows = new ArrayList<>();
+                    while (r.next()) {
+                        rows.add(row.read(r));
+                    }
+                    return rows;
+                }
+            }
+        });
+    }
+
+    private static void bind(PreparedStatement s, Object... values) throws SQLException {
+        for (int i = 0; i < values.length; i++) {
+            s.setObject(i + 1, values[i]);
+        }
     }
 }
