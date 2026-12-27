@@ -39,10 +39,10 @@ Delivery is **at least once**. Receivers must skip any `webhook-id` they have al
 
 | Test | Result on 28 Dec 2026, 2-core Linux machine |
 | --- | --- |
-| Kill one of two copies during 10,000 events | 0 lost in 3 runs; 1, 52 and 56 duplicates |
-| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 3 runs |
+| Kill one of two copies during 10,000 events | 0 lost in 4 runs; 1 to 56 duplicates |
+| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 4 runs |
 | Kill after the receiver has the event | Sent again with the same `webhook-id` |
-| A neighbour endpoint is stuck | Slowest of 40 deliveries to the healthy endpoint: 64 ms |
+| A neighbour endpoint is stuck | Slowest of 40 deliveries to the healthy endpoint: 66 ms |
 
 ## Not done yet
 
