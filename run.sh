@@ -3,6 +3,7 @@
 #   ./run.sh          all tests
 #   ./run.sh demo     the demo, at http://localhost:8080
 #   ./run.sh cost     measures what publishing costs the app
+#   ./run.sh soak     two minutes of everything going wrong at once (SOAK_SECONDS=600 for longer)
 #
 # Mac:     brew install openjdk@21 maven postgresql@16
 # Ubuntu:  apt-get install postgresql openjdk-21-jdk maven
@@ -44,6 +45,7 @@ if command -v mvn >/dev/null && [ -z "${NO_MAVEN:-}" ]; then
   case "${1:-}" in
     demo) CP=$(classpath demo runtime); java -cp "demo/target/classes:$CP" $MAIN.demo.Demo ;;
     cost) CP=$(classpath core test); java -cp "core/target/classes:core/target/test-classes:$CP" $MAIN.HostCost ;;
+    soak) CP=$(classpath core test); java -cp "core/target/classes:core/target/test-classes:$CP" $MAIN.Soak ;;
     *) mvn -B verify "$@" ;;
   esac
   exit
@@ -59,6 +61,7 @@ javac --release 21 -cp "build/main:$LIBS" -d build/test $(find core/src/test/jav
 case "${1:-}" in
   demo) java -cp "build/main:$LIBS" $MAIN.demo.Demo ;;
   cost) java -cp "build/main:build/test:$LIBS" $MAIN.HostCost ;;
+  soak) java -cp "build/main:build/test:$LIBS" $MAIN.Soak ;;
   *) java -Dstdout.encoding=UTF-8 -cp "build/main:build/test:$LIBS" org.junit.platform.console.ConsoleLauncher \
        execute "${@:---scan-classpath=build/test}" --disable-banner --details=tree --disable-ansi-colors ;;
 esac
