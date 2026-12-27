@@ -18,6 +18,14 @@ Works on Mac and Linux. The top of `run.sh` says what to install first.
 
 ## Spring Boot
 
+```xml
+<dependency>
+  <groupId>io.github.tanmay0922</groupId>
+  <artifactId>hookvow-spring-boot-starter</artifactId>
+  <version>0.1.0-SNAPSHOT</version> <!-- build it first with: mvn install -DskipTests -->
+</dependency>
+```
+
 ```yaml
 hookvow:
   encryption-key: ${HOOKVOW_KEY}   # openssl rand -base64 32
@@ -47,7 +55,7 @@ WebhookAdminAccess webhookAdminAccess() {
 }
 ```
 
-With JPA, the transaction manager must share the same `DataSource`, which is Spring Boot's default.
+It works with JdbcTemplate and with JPA/Hibernate, as long as they use the same `DataSource`. That is Spring Boot's default.
 
 ## Plain Java
 
@@ -77,15 +85,17 @@ Delivery is **at least once**: receivers must skip any `webhook-id` they have al
 
 ## Measured
 
-28 Dec 2026, one 2-core Linux machine running the app, Postgres and the receiver together.
+28 Dec 2026. Eight runs on a 2-core Linux machine and one each on GitHub's Linux and Mac machines. The app, Postgres and
+the receiver shared each machine.
 
 | Test | Result |
 | --- | --- |
-| Kill one of two copies during 10,000 events | 0 lost in 7 runs; 1 to 60 duplicates |
-| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 7 runs |
-| Another endpoint is stuck | Slowest of 40 deliveries to a healthy endpoint: about 65 ms |
+| Kill one of two copies during 10,000 events | 0 lost in 10 runs; 1 to 64 duplicates |
+| Restart Postgres during 10,000 events | 0 lost, 0 duplicates in 10 runs |
+| Another endpoint is stuck | Slowest of 40 deliveries to a healthy endpoint: 65 ms, up to 220 ms on GitHub's machines |
 
-What it costs your own transaction, at 200 payments a second (`./run.sh cost`, three rounds):
+What it costs your own transaction, at 200 payments a second on the 2-core machine
+(`./run.sh cost`, three rounds):
 
 | | Median | 99% finish within |
 | --- | --- | --- |

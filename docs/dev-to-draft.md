@@ -75,10 +75,10 @@ counting in the next fixes it.
 ## Then I tried to break it
 
 I started two copies as real processes, published 10,000 events, and killed one with `SIGKILL` part-way through.
-I did that seven times, and restarted Postgres mid-send another seven.
+I did that ten times, and restarted Postgres mid-send another ten.
 
 - **Lost:** 0, every time.
-- **Duplicates after a kill:** between 1 and 60.
+- **Duplicates after a kill:** between 1 and 64.
 - **Duplicates after a Postgres restart:** 0.
 
 The duplicates are not a bug I could fix. If a copy dies after the customer got the message but before saving the result,
